@@ -1,4 +1,30 @@
-# AIGenius - AI-Powered Customer Support Ticketing System
+# AIGenius — open-source intelligent service desk
+
+AIGenius is a self-hostable ticketing and service management platform. A request comes in, the system classifies it, finds an available person with the right skills and capacity, and explains the assignment.
+
+The original SLA monitoring and AI triage APIs remain available. The service desk adds organizations, roles, configurable service desks, the ticket lifecycle, and the assignment engine.
+
+## Run the service desk
+
+```bash
+uv sync
+uv run uvicorn src.main:app --host 0.0.0.0 --port 8000
+```
+
+Open http://localhost:8000/app
+
+Demo organization: `acme`. Password for every demo account: `demo123`.
+
+| Role | Email |
+|---|---|
+| Requester | employee@acme.test |
+| Agent | amit@acme.test |
+| Manager | manager@acme.test |
+| Admin | admin@acme.test |
+
+SQLite is the default database (`data/aigenius.db`). Set `DATABASE_URL` to use PostgreSQL.
+
+The platform runs without an AI subscription. Keyword triage and deterministic assignment work offline. Configure `GROQ_API_KEY`, `OPENAI_API_KEY`, or `ZAI_API_KEY` to let a model refine classification.
 
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-green)](https://fastapi.tiangolo.com)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue)](https://python.org)

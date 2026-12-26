@@ -31,8 +31,8 @@ class Settings(BaseSettings):
 
     # ========== Database ==========
     database_url: str = Field(
-        default="postgresql+asyncpg://localhost:5432/tickets",
-        description="PostgreSQL connection URL (async)"
+        default="sqlite+aiosqlite:///./data/aigenius.db",
+        description="Database URL. SQLite by default for self-hosted installs; PostgreSQL is also supported."
     )
     db_pool_size: int = Field(default=5, description="Database connection pool size", ge=1)
     db_max_overflow: int = Field(default=10, description="Max overflow connections", ge=0)
@@ -145,9 +145,19 @@ class Settings(BaseSettings):
 
     # ========== CORS ==========
     cors_origins: List[str] = Field(
-        default=["http://localhost:3000", "http://localhost:8080"],
+        default=["http://localhost:3000", "http://localhost:8080", "http://localhost:8000"],
         description="Allowed CORS origins"
     )
+
+    # ========== Service desk ==========
+    jwt_secret: str = Field(
+        default="dev-only-change-me",
+        description="HMAC secret for session tokens"
+    )
+    jwt_expire_minutes: int = Field(default=60 * 12, description="Session lifetime in minutes", ge=5)
+    upload_dir: Path = Field(default=Path("data/uploads"), description="Attachment storage directory")
+    seed_demo: bool = Field(default=True, description="Seed the Acme demo organization on startup")
+    assignment_sweep_seconds: int = Field(default=30, description="Seconds between assignment acceptance sweeps", ge=5)
 
     # ========== Rate Limiting ==========
     rate_limit_per_minute: int = Field(
@@ -237,11 +247,17 @@ class CustomerTier(str):
 class TicketStatus(str):
     """Ticket lifecycle statuses."""
     OPEN = "open"
+    CREATED = "created"
+    TRIAGED = "triaged"
+    ASSIGNED = "assigned"
+    ACCEPTED = "accepted"
     IN_PROGRESS = "in_progress"
     PENDING_CUSTOMER = "pending_customer"
+    PENDING_APPROVAL = "pending_approval"
     PENDING_VENDOR = "pending_vendor"
     RESOLVED = "resolved"
     CLOSED = "closed"
+    REOPENED = "reopened"
 
 
 class SLAType(str):
@@ -284,9 +300,18 @@ VALID_CUSTOMER_TIERS = [
     CustomerTier.STANDARD, CustomerTier.FREE
 ]
 VALID_STATUSES = [
-    TicketStatus.OPEN, TicketStatus.IN_PROGRESS,
-    TicketStatus.PENDING_CUSTOMER, TicketStatus.PENDING_VENDOR,
-    TicketStatus.RESOLVED, TicketStatus.CLOSED
+    TicketStatus.OPEN, TicketStatus.CREATED, TicketStatus.TRIAGED,
+    TicketStatus.ASSIGNED, TicketStatus.ACCEPTED, TicketStatus.IN_PROGRESS,
+    TicketStatus.PENDING_CUSTOMER, TicketStatus.PENDING_APPROVAL,
+    TicketStatus.PENDING_VENDOR, TicketStatus.RESOLVED, TicketStatus.CLOSED,
+    TicketStatus.REOPENED
+]
+
+OPEN_TICKET_STATUSES = [
+    TicketStatus.OPEN, TicketStatus.CREATED, TicketStatus.TRIAGED,
+    TicketStatus.ASSIGNED, TicketStatus.ACCEPTED, TicketStatus.IN_PROGRESS,
+    TicketStatus.PENDING_CUSTOMER, TicketStatus.PENDING_APPROVAL,
+    TicketStatus.PENDING_VENDOR, TicketStatus.REOPENED
 ]
 VALID_SLA_TYPES = [SLAType.RESPONSE, SLAType.RESOLUTION]
 VALID_ALERT_TYPES = [AlertType.WARNING, AlertType.BREACH]

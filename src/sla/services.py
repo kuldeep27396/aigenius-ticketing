@@ -19,7 +19,7 @@ from src.sla.domain import SLAAlert, SLAConfig
 from src.sla.infrastructure.external import SlackClient, SlackMessage
 from src.sla.domain.value_objects import SLACalculator
 from src.config import (
-    Priority, CustomerTier, SLAType, SLAState, TicketStatus, AlertType
+    Priority, CustomerTier, SLAType, SLAState, TicketStatus, AlertType, OPEN_TICKET_STATUSES
 )
 
 
@@ -60,12 +60,7 @@ class SLAEvaluator:
 
         # Get all open tickets
         stmt = select(TicketModel).where(
-            TicketModel.status.in_([
-                TicketStatus.OPEN,
-                TicketStatus.IN_PROGRESS,
-                TicketStatus.PENDING_CUSTOMER,
-                TicketStatus.PENDING_VENDOR
-            ])
+            TicketModel.status.in_(list(OPEN_TICKET_STATUSES))
         )
         result = await session.execute(stmt)
         tickets = result.scalars().all()

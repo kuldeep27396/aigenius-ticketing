@@ -20,8 +20,12 @@ from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from datetime import datetime, timezone
 
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 # Configuration and Core
 from src.config import settings
@@ -45,6 +49,7 @@ from src.sla.services import SLAEvaluator
 # Module Routers
 from src.sla.interfaces import sla_router
 from src.triage.interfaces import triage_router
+from src.desk.router import router as desk_router
 
 # Logging
 from src.shared.infrastructure.logging import setup_logging, get_logger
@@ -57,6 +62,7 @@ sla_config_manager = None
 sla_service = None
 classification_service = None
 sla_scheduler = None
+assignment_scheduler = None
 llm_client = None
 
 
@@ -79,7 +85,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     2. Close Slack client
     3. Close database connections
     """
-    global sla_config_manager, sla_service, classification_service, sla_scheduler, llm_client
+    global sla_config_manager, sla_service, classification_service, sla_scheduler, assignment_scheduler, llm_client
 
     # === STARTUP ===
     setup_logging()
@@ -98,9 +104,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     logger.info("Creating database tables")
     try:
         await create_tables()
+        if settings.seed_demo:
+            from src.desk.seed import seed_if_empty
+            from src.infrastructure.database import get_session_context
+            async with get_session_context() as session:
+                await seed_if_empty(session)
+            logger.info("Service desk seed checked")
     except Exception as e:
         logger.warning(f"Database not available - running in degraded mode: {e}")
-        logger.warning("Please start PostgreSQL to enable full functionality")
+        logger.warning("Please start the database to enable full functionality")
 
     # Initialize SLA configuration manager
     logger.info("Loading SLA configuration")
@@ -129,6 +141,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     except Exception as e:
         logger.warning(f"SLA scheduler not started: {e}")
         sla_scheduler = None
+
+    try:
+        async def assignment_sweep_job():
+            from src.desk.service import sweep_unaccepted
+            from src.infrastructure.database import get_session_context
+            async with get_session_context() as session:
+                await sweep_unaccepted(session)
+
+        assignment_scheduler = SLAScheduler(interval_seconds=settings.assignment_sweep_seconds)
+        await assignment_scheduler.start(assignment_sweep_job)
+    except Exception as e:
+        logger.warning(f"Assignment scheduler not started: {e}")
+        assignment_scheduler = None
 
     # Initialize LLM client
     logger.info("Initializing LLM client")
@@ -206,6 +231,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     # Stop SLA scheduler
     if sla_scheduler:
         await sla_scheduler.stop()
+    if assignment_scheduler:
+        await assignment_scheduler.stop()
 
     # Stop config watcher
     if sla_config_manager:
@@ -334,6 +361,20 @@ app.add_exception_handler(Exception, global_exception_handler)
 # === Include Module Routers ===
 app.include_router(sla_router)
 app.include_router(triage_router)
+app.include_router(desk_router)
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+if WEB_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+
+
+@app.get("/app", include_in_schema=False)
+@app.get("/app/{path:path}", include_in_schema=False)
+async def service_desk_app(path: str = ""):
+    index = WEB_DIR / "index.html"
+    if not index.exists():
+        return {"detail": "Service desk UI is not installed"}
+    return FileResponse(index)
 
 # === Health Check Endpoint ===
 
@@ -417,6 +458,7 @@ async def root():
         "architecture": "Clean Architecture / Modular Monolith",
         "docs": "/docs",
         "health": "/health",
+        "app": "/app",
         "modules": {
             "sla": {
                 "prefix": "/sla",
