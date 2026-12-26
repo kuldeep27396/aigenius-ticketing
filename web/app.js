@@ -355,6 +355,13 @@ async function renderTicket(main) {
           ${staff ? `<button class="btn ghost" id="draft">Draft reply from knowledge</button><p id="draft-out" class="muted"></p>` : ""}
         </div>
         <div class="card">
+          <h3>Attachments</h3>
+          ${(ticket.attachments || []).map((file) => `<div><button class="btn ghost" data-download="${file.id}" data-name="${file.filename}">${file.filename}</button></div>`).join("") || `<p class="muted">No attachments.</p>`}
+          <input type="file" id="attachment" />
+          <button class="btn secondary" id="upload">Upload</button>
+        </div>
+        ${staff ? `<div class="card"><h3>Manual assignment</h3><select id="assignee"></select><button class="btn secondary" id="manual-assign">Assign</button></div>` : ""}
+        <div class="card">
           <h3>Activity</h3>
           ${(ticket.activity || []).map((item) => `<div class="muted">${item.action}</div>`).join("")}
         </div>
@@ -386,6 +393,36 @@ async function renderTicket(main) {
     const result = await api("/api/knowledge/draft", { method: "POST", body: JSON.stringify({ query: ticket.subject + " " + ticket.content }) });
     document.getElementById("draft-out").textContent = result.draft;
   };
+  main.querySelectorAll("[data-download]").forEach((button) => {
+    button.onclick = async () => {
+      const response = await fetch(`/api/attachments/${button.dataset.download}`, { headers: { Authorization: `Bearer ${state.token}` } });
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = button.dataset.name;
+      link.click();
+      URL.revokeObjectURL(url);
+    };
+  });
+  document.getElementById("upload").onclick = async () => {
+    const input = document.getElementById("attachment");
+    if (!input.files[0]) return;
+    const body = new FormData();
+    body.append("file", input.files[0]);
+    await api(`/api/tickets/${ticket.id}/attachments`, { method: "POST", body });
+    renderTicket(main);
+  };
+  const assignee = document.getElementById("assignee");
+  if (assignee) {
+    const teams = await api("/api/admin/teams").catch(() => null);
+    const agents = teams ? teams.agents : [];
+    assignee.innerHTML = agents.map((agent) => `<option value="${agent.user_id}">${agent.name}</option>`).join("");
+    document.getElementById("manual-assign").onclick = async () => {
+      await api(`/api/tickets/${ticket.id}/assign`, { method: "POST", body: JSON.stringify({ assignee_id: assignee.value, reason: "Manually assigned from the workspace." }) });
+      renderTicket(main);
+    };
+  }
 }
 
 async function renderKnowledge(main) {

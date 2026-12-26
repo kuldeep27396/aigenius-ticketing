@@ -801,7 +801,7 @@ async def create_user(payload: UserCreateRequest, user: User = Depends(current_u
 
 @router.get("/admin/teams")
 async def admin_teams(user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    require_roles(user, "admin", "manager")
+    require_roles(user, "admin", "manager", "agent")
     teams = (await session.execute(select(Team).where(Team.organization_id == user.organization_id))).scalars().all()
     profiles = (await session.execute(select(AgentProfile).where(AgentProfile.organization_id == user.organization_id))).scalars().all()
     users = {
