@@ -51,6 +51,29 @@ def decode_token(token: str) -> Optional[dict]:
 
 
 DUMMY_PASSWORD_HASH = hash_password("not-a-real-password")
+SESSION_COOKIE = "aigenius_session"
+
+
+def session_cookie_params() -> dict:
+    secure = settings.environment in {"production", "staging"} or bool(os.getenv("VERCEL"))
+    return {
+        "key": SESSION_COOKIE,
+        "httponly": True,
+        "samesite": "lax",
+        "secure": secure,
+        "path": "/",
+        "max_age": settings.jwt_expire_minutes * 60,
+    }
+
+
+def token_from_request(request) -> Optional[str]:
+    header = request.headers.get("Authorization") or ""
+    if header.lower().startswith("bearer "):
+        token = header.split(" ", 1)[1].strip()
+        if token:
+            return token
+    cookie = request.cookies.get(SESSION_COOKIE)
+    return cookie or None
 
 
 def verify_password_or_dummy(password: str, stored: Optional[str]) -> bool:

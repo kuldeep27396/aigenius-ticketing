@@ -10,7 +10,7 @@ from threading import Lock
 from fastapi import Depends, Header, HTTPException, Request
 
 from src.config import settings
-from src.desk.auth import decode_token
+from src.desk.auth import decode_token, token_from_request
 
 _lock = Lock()
 _hits: dict[str, list[float]] = defaultdict(list)
@@ -85,7 +85,7 @@ async def require_service_auth(
         return
     if settings.api_key and _header_matches(x_api_key, settings.api_key):
         return
-    header = request.headers.get("Authorization", "")
-    if header.startswith("Bearer ") and decode_token(header.removeprefix("Bearer ").strip()):
+    token = token_from_request(request)
+    if token and decode_token(token):
         return
     raise HTTPException(status_code=401, detail="API key or signed-in session required")

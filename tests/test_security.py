@@ -23,9 +23,17 @@ def test_production_rejects_default_jwt_secret(monkeypatch):
 def test_production_disables_demo_seed(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("JWT_SECRET", "a-unique-production-secret-value")
-    monkeypatch.setenv("SEED_DEMO", "true")
+    monkeypatch.delenv("SEED_DEMO", raising=False)
     settings = Settings()
     assert settings.seed_demo is False
+
+
+def test_production_can_opt_in_demo_seed(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("JWT_SECRET", "a-unique-production-secret-value")
+    monkeypatch.setenv("SEED_DEMO", "true")
+    settings = Settings()
+    assert settings.seed_demo is True
 
 
 async def test_unauthenticated_desk_routes_are_rejected(client):
@@ -107,6 +115,36 @@ def test_production_rejects_short_jwt_secret(monkeypatch):
         assert False, "production should reject a short JWT secret"
     except Exception as exc:
         assert "JWT_SECRET" in str(exc)
+
+
+async def test_login_sets_httponly_session_cookie(client):
+    response = await login(client, "employee@acme.test")
+    assert response.status_code == 200
+    cookie_header = response.headers.get("set-cookie", "")
+    assert "aigenius_session=" in cookie_header
+    assert "httponly" in cookie_header.lower()
+    me = await client.get("/api/auth/me")
+    assert me.status_code == 200, me.text
+    assert me.json()["user"]["email"] == "employee@acme.test"
+    logged_out = await client.post("/api/auth/logout")
+    assert logged_out.status_code == 200
+    denied = await client.get("/api/auth/me")
+    assert denied.status_code == 401
+
+
+async def test_login_sets_httponly_session_cookie(client):
+    response = await login(client, "employee@acme.test")
+    assert response.status_code == 200
+    cookie_header = response.headers.get("set-cookie", "")
+    assert "aigenius_session=" in cookie_header
+    assert "httponly" in cookie_header.lower()
+    me = await client.get("/api/auth/me")
+    assert me.status_code == 200, me.text
+    assert me.json()["user"]["email"] == "employee@acme.test"
+    logged_out = await client.post("/api/auth/logout")
+    assert logged_out.status_code == 200
+    denied = await client.get("/api/auth/me")
+    assert denied.status_code == 401
 
 
 async def test_cron_accepts_vercel_bearer(client):

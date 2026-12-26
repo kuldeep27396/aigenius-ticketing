@@ -5,13 +5,19 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.desk.auth import (
-    create_token, decode_token, hash_password, verify_password_or_dummy,
+    SESSION_COOKIE,
+    create_token,
+    decode_token,
+    hash_password,
+    session_cookie_params,
+    token_from_request,
+    verify_password_or_dummy,
 )
 from src.desk.models import (
     AgentProfile, AgentSkill, AssignmentPolicy, KnowledgeArticle, Notification,
@@ -119,10 +125,10 @@ class EmailInboundRequest(BaseModel):
 
 
 async def current_user(request: Request, session: AsyncSession = Depends(get_session)) -> User:
-    header = request.headers.get("Authorization", "")
-    if not header.startswith("Bearer "):
+    token = token_from_request(request)
+    if not token:
         raise HTTPException(status_code=401, detail="Sign in required")
-    payload = decode_token(header.removeprefix("Bearer ").strip())
+    payload = decode_token(token)
     if not payload:
         raise HTTPException(status_code=401, detail="Session expired")
     try:
@@ -198,11 +204,21 @@ async def login(payload: LoginRequest, request: Request, session: AsyncSession =
     )).scalar_one_or_none()
     if not user or not user.active or not verify_password_or_dummy(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    return {
-        "token": create_token(user.id, org.id, user.role, user.email),
+    token = create_token(user.id, org.id, user.role, user.email)
+    response = JSONResponse({
+        "token": token,
         "user": user_out(user),
         "organization": {"id": str(org.id), "name": org.name, "slug": org.slug, "ai_mode": org.ai_mode},
-    }
+    })
+    response.set_cookie(value=token, **session_cookie_params())
+    return response
+
+
+@router.post("/auth/logout")
+async def logout():
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
 
 
 @router.get("/auth/me")

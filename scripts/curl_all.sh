@@ -203,6 +203,8 @@ else
   log "SKIP time-off handover (none)"
 fi
 
+auth_json POST /api/auth/logout 200 "$EMPLOYEE"
+
 log "=== ${PASS} passed, ${FAIL} failed ==="
 if [[ "$FAIL" -ne 0 ]]; then
   exit 1

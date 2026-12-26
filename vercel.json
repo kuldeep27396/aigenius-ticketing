@@ -3,14 +3,15 @@
   "outputDirectory": "apps/web/dist",
   "functions": {
     "api/index.py": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "excludeFiles": "{tests/**,docs/**,theory/**,.venv/**,apps/web/node_modules/**,apps/web/dist/**}"
     }
   },
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api" },
-    { "source": "/sla/:path*", "destination": "/api/sla/:path*" },
-    { "source": "/triage/:path*", "destination": "/api/triage/:path*" },
-    { "source": "/health", "destination": "/api/health" },
+    { "source": "/sla/:path*", "destination": "/api" },
+    { "source": "/triage/:path*", "destination": "/api" },
+    { "source": "/health", "destination": "/api" },
     { "source": "/docs", "destination": "/api" },
     { "source": "/redoc", "destination": "/api" },
     { "source": "/openapi.json", "destination": "/api" },
@@ -18,7 +19,7 @@
     { "source": "/app/:path*", "destination": "/index.html" }
   ],
   "crons": [
-    { "path": "/api/internal/sla-sweep", "schedule": "* * * * *" },
-    { "path": "/api/internal/assignment-sweep", "schedule": "* * * * *" }
+    { "path": "/api/internal/sla-sweep", "schedule": "0 0 * * *" },
+    { "path": "/api/internal/assignment-sweep", "schedule": "0 0 * * *" }
   ]
 }

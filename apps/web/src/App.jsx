@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, getToken, setToken } from "./api.js";
+import { api, getToken, logout, setToken } from "./api.js";
 
 const DEMO_ACCOUNTS = [
   ["Requester", "employee@acme.test"],
@@ -51,7 +51,6 @@ function defaultView(role) {
 }
 
 export default function App() {
-  const [token, setTokenState] = useState(getToken());
   const [user, setUser] = useState(null);
   const [org, setOrg] = useState(null);
   const [agent, setAgent] = useState(null);
@@ -61,12 +60,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
 
-  async function boot(nextToken = token) {
-    if (!nextToken) {
-      setUser(null);
-      setReady(true);
-      return;
-    }
+  async function boot() {
     try {
       const me = await api("/api/auth/me");
       setUser(me.user);
@@ -76,7 +70,6 @@ export default function App() {
       setView((current) => (current === "home" ? defaultView(me.user.role) : current));
     } catch {
       setToken(null);
-      setTokenState(null);
       setUser(null);
     } finally {
       setReady(true);
@@ -92,15 +85,13 @@ export default function App() {
       method: "POST",
       body: JSON.stringify({ email, password, organization: "acme" }),
     });
-    setToken(result.token);
-    setTokenState(result.token);
+    if (result.token) setToken(result.token);
     setView(defaultView(result.user.role));
-    await boot(result.token);
+    await boot();
   }
 
-  function signOut() {
-    setToken(null);
-    setTokenState(null);
+  async function signOut() {
+    await logout();
     setUser(null);
     setView("home");
     setTicketId(null);
@@ -392,8 +383,12 @@ function TicketDetail({ id, user, onOpen, onError }) {
   }
 
   async function download(file) {
+    const headers = {};
+    const token = getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
     const response = await fetch(`/api/attachments/${file.id}`, {
-      headers: { Authorization: `Bearer ${getToken()}` },
+      headers,
+      credentials: "include",
     });
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);

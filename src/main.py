@@ -16,6 +16,7 @@ Clean Architecture Layers:
 """
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from datetime import datetime, timezone
@@ -128,33 +129,38 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     slack_client = SlackClient()
 
     # Initialize SLA evaluator and scheduler (optional, requires database)
-    try:
-        sla_evaluator = SLAEvaluator(sla_config_manager, slack_client)
-
-        async def sla_evaluation_job():
-            """Background SLA evaluation job."""
-            from src.infrastructure.database import get_session_context
-            async with get_session_context() as session:
-                await sla_evaluator.evaluate(session)
-
-        sla_scheduler = SLAScheduler(interval_seconds=settings.sla_evaluation_interval)
-        await sla_scheduler.start(sla_evaluation_job)
-    except Exception as e:
-        logger.warning(f"SLA scheduler not started: {e}")
+    if os.getenv("VERCEL"):
+        logger.info("Skipping in-process schedulers on Vercel; HTTP cron sweeps are used instead")
         sla_scheduler = None
-
-    try:
-        async def assignment_sweep_job():
-            from src.desk.service import sweep_unaccepted
-            from src.infrastructure.database import get_session_context
-            async with get_session_context() as session:
-                await sweep_unaccepted(session)
-
-        assignment_scheduler = SLAScheduler(interval_seconds=settings.assignment_sweep_seconds)
-        await assignment_scheduler.start(assignment_sweep_job)
-    except Exception as e:
-        logger.warning(f"Assignment scheduler not started: {e}")
         assignment_scheduler = None
+    else:
+        try:
+            sla_evaluator = SLAEvaluator(sla_config_manager, slack_client)
+
+            async def sla_evaluation_job():
+                """Background SLA evaluation job."""
+                from src.infrastructure.database import get_session_context
+                async with get_session_context() as session:
+                    await sla_evaluator.evaluate(session)
+
+            sla_scheduler = SLAScheduler(interval_seconds=settings.sla_evaluation_interval)
+            await sla_scheduler.start(sla_evaluation_job)
+        except Exception as e:
+            logger.warning(f"SLA scheduler not started: {e}")
+            sla_scheduler = None
+
+        try:
+            async def assignment_sweep_job():
+                from src.desk.service import sweep_unaccepted
+                from src.infrastructure.database import get_session_context
+                async with get_session_context() as session:
+                    await sweep_unaccepted(session)
+
+            assignment_scheduler = SLAScheduler(interval_seconds=settings.assignment_sweep_seconds)
+            await assignment_scheduler.start(assignment_sweep_job)
+        except Exception as e:
+            logger.warning(f"Assignment scheduler not started: {e}")
+            assignment_scheduler = None
 
     # Initialize LLM client
     logger.info("Initializing LLM client")

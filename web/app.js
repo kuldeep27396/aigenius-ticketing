@@ -24,10 +24,17 @@ async function api(path, options = {}) {
   const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
   if (options.body instanceof FormData) delete headers["Content-Type"];
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(path, { ...options, headers, credentials: "include" });
   const text = await response.text();
-  const data = text ? JSON.parse(text) : {};
-  if (!response.ok) throw new Error(data.detail || "Request failed");
+  let data = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new Error(response.ok ? "Unexpected response from server" : "Request failed");
+    }
+  }
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Request failed");
   return data;
 }
 
@@ -53,7 +60,6 @@ function slaLabel(ticket) {
 }
 
 async function boot() {
-  if (!state.token) return render();
   try {
     const me = await api("/api/auth/me");
     state.user = me.user;
@@ -66,6 +72,7 @@ async function boot() {
     state.notifications = await api("/api/notifications");
   } catch (err) {
     state.token = null;
+    state.user = null;
     localStorage.removeItem("aigenius_token");
   }
   render();
@@ -90,7 +97,12 @@ function render() {
       </aside>
       <main class="main" id="main"></main>
     </div>`;
-  document.getElementById("logout").onclick = () => {
+  document.getElementById("logout").onclick = async () => {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* ignore expired sessions */
+    }
     localStorage.removeItem("aigenius_token");
     state.token = null;
     state.user = null;
@@ -395,7 +407,9 @@ async function renderTicket(main) {
   };
   main.querySelectorAll("[data-download]").forEach((button) => {
     button.onclick = async () => {
-      const response = await fetch(`/api/attachments/${button.dataset.download}`, { headers: { Authorization: `Bearer ${state.token}` } });
+      const headers = {};
+      if (state.token) headers.Authorization = `Bearer ${state.token}`;
+      const response = await fetch(`/api/attachments/${button.dataset.download}`, { headers, credentials: "include" });
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
