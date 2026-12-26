@@ -14,7 +14,11 @@ from typing import List, Optional, Any
 from abc import ABC, abstractmethod
 
 from openai import AsyncOpenAI
-from zai import ZaiClient
+
+try:
+    from zai import ZaiClient
+except ImportError:  # optional on Vercel; keyword/OpenRouter triage still works
+    ZaiClient = None
 
 from src.config import settings
 from src.core import LLMException, ConfigurationException
@@ -81,6 +85,8 @@ class ZAIILLMClient(ILLMClient):
 
     def __init__(self, api_key: Optional[str] = None):
         self._api_key = api_key or settings.zai_api_key
+        if ZaiClient is None:
+            raise ConfigurationException("zai-sdk is not installed")
         if not self._api_key:
             raise ConfigurationException("Z.AI API key not configured")
 
