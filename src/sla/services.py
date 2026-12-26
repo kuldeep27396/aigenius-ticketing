@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.sla.domain import SLAAlert, SLAConfig
 from src.sla.infrastructure.external import SlackClient, SlackMessage
-from src.sla.domain.value_objects import SLACalculator
+from src.sla.domain.value_objects import SLACalculator, aware
 from src.config import (
     Priority, CustomerTier, SLAType, SLAState, TicketStatus, AlertType, OPEN_TICKET_STATUSES
 )
@@ -124,7 +124,7 @@ class SLAEvaluator:
         )
 
         if response_state != SLAState.ON_TRACK:
-            remaining = max(0, (response_deadline - current_time).total_seconds())
+            remaining = max(0, (aware(response_deadline) - aware(current_time)).total_seconds())
             alerts.append({
                 "sla_type": SLAType.RESPONSE,
                 "alert_type": AlertType.BREACH if response_state == SLAState.BREACHED else AlertType.WARNING,
@@ -147,7 +147,7 @@ class SLAEvaluator:
         )
 
         if resolution_state != SLAState.ON_TRACK:
-            remaining = max(0, (resolution_deadline - current_time).total_seconds())
+            remaining = max(0, (aware(resolution_deadline) - aware(current_time)).total_seconds())
             alerts.append({
                 "sla_type": SLAType.RESOLUTION,
                 "alert_type": AlertType.BREACH if resolution_state == SLAState.BREACHED else AlertType.WARNING,
@@ -170,7 +170,7 @@ class SLAEvaluator:
         remaining = alert_data["remaining_seconds"]
 
         # Calculate remaining percentage
-        total_minutes = (deadline - ticket.created_at).total_seconds() / 60
+        total_minutes = (aware(deadline) - aware(ticket.created_at)).total_seconds() / 60
         remaining_pct = (remaining / total_minutes * 100) if total_minutes > 0 else 0
 
         message = SlackMessage(

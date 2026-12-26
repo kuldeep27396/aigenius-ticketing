@@ -15,6 +15,13 @@ async def client(tmp_path, monkeypatch):
     settings.upload_dir = upload_dir
     settings.sla_evaluation_interval = 60
     settings.assignment_sweep_seconds = 30
+    settings.email_ingest_token = "dev-ingest-token"
+    settings.cron_secret = "dev-cron-secret"
+    settings.login_max_attempts = 100
+    settings.environment = "development"
+    settings.api_key = None
+    from src.shared.api.security import reset_rate_limits
+    reset_rate_limits()
 
     import src.infrastructure.database as database
     if database._engine is not None:

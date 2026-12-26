@@ -43,10 +43,17 @@ def get_engine() -> AsyncEngine:
 def _normalize_url(database_url: str) -> str:
     """Normalize connection URLs for the async drivers we support."""
     url = database_url.replace("sslmode=", "ssl=")
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql://", 1)
     if url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    if "neon.tech" in url and "ssl=" not in url:
+        url += ("&" if "?" in url else "?") + "ssl=require"
     if url.startswith("sqlite:///"):
         url = url.replace("sqlite:///", "sqlite+aiosqlite:///", 1)
+    import os
+    if os.getenv("VERCEL") and url.startswith("sqlite"):
+        url = "sqlite+aiosqlite:////tmp/aigenius.db"
     return url
 
 

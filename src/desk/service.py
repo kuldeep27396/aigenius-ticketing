@@ -545,11 +545,31 @@ def draft_reply(article_hits: list[KnowledgeArticle], question: str) -> dict:
     }
 
 
+SAFE_UPLOAD_TYPES = {
+    "text/plain",
+    "text/csv",
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/json",
+}
+SAFE_UPLOAD_EXTENSIONS = {".txt", ".csv", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".json"}
+
+
 async def save_upload(ticket: TicketModel, filename: str, content: bytes, content_type: str, user_id) -> TicketAttachment:
+    import re
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(filename).name
+    safe_name = Path(filename).name.replace("\x00", "")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", safe_name)[:120]
+    if not safe_name or safe_name in {".", ".."} or Path(safe_name).suffix.lower() not in SAFE_UPLOAD_EXTENSIONS:
+        raise ValueError("Invalid file name")
     attachment_id = uuid4()
-    path = settings.upload_dir / f"{attachment_id}_{safe_name}"
+    upload_root = settings.upload_dir.resolve()
+    path = (upload_root / f"{attachment_id}_{safe_name}").resolve()
+    if not str(path).startswith(str(upload_root)):
+        raise ValueError("Invalid file path")
     path.write_bytes(content)
     return TicketAttachment(
         id=attachment_id,

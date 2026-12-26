@@ -282,6 +282,63 @@ class OpenAILLMClient(ILLMClient):
             raise LLMException(f"Chat completion failed: {str(e)}")
 
 
+class OpenRouterLLMClient(ILLMClient):
+    """OpenAI-compatible client for OpenRouter, defaulting to free models."""
+
+    def __init__(self, api_key: Optional[str] = None):
+        self._api_key = api_key or settings.openrouter_api_key
+        if not self._api_key:
+            raise ConfigurationException("OpenRouter API key not configured")
+        self._client = AsyncOpenAI(
+            api_key=self._api_key,
+            base_url="https://openrouter.ai/api/v1",
+            default_headers={
+                "HTTP-Referer": "https://github.com/kuldeep27396/aigenius-ticketing",
+                "X-Title": "AIGenius Service Desk",
+            },
+        )
+        self._model = settings.llm_model or "openrouter/free"
+
+    async def generate_embedding(self, text: str) -> EmbeddingResult:
+        dimension = settings.embedding_dimension
+        import hashlib
+        import random
+        seed = int(hashlib.sha256(text.encode()).hexdigest()[:8], 16)
+        random.seed(seed)
+        return EmbeddingResult(
+            embedding=[random.uniform(-1, 1) for _ in range(dimension)],
+            model="openrouter-hash-embedding",
+        )
+
+    async def chat_completion(
+        self,
+        messages: List[dict],
+        temperature: float = 0.3,
+        max_tokens: int = 1000,
+        operation: str = "chat_completion"
+    ) -> ChatCompletionResult:
+        start_time = time.perf_counter()
+        try:
+            response = await self._client.chat.completions.create(
+                model=self._model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            latency_ms = int((time.perf_counter() - start_time) * 1000)
+            content = response.choices[0].message.content or ""
+            usage = response.usage
+            return ChatCompletionResult(
+                content=content,
+                model=getattr(response, "model", self._model) or self._model,
+                prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
+                completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
+                latency_ms=latency_ms,
+            )
+        except Exception as e:
+            raise LLMException(f"OpenRouter chat completion failed: {str(e)}")
+
+
 class GroqLLMClient(ILLMClient):
     """
     Groq client implementation for Llama models.

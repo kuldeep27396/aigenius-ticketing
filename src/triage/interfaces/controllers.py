@@ -109,7 +109,7 @@ async def get_rag_service(request: Request) -> RAGService:
     """Get RAG service with vector store from app state."""
     from src.main import llm_client
 
-    if not hasattr(request.app.state, "vector_store"):
+    if getattr(request.app.state, "vector_store", None) is None:
         raise HTTPException(
             status_code=503,
             detail="Vector store not initialized"
@@ -128,12 +128,13 @@ async def get_rag_service(request: Request) -> RAGService:
 
 async def get_vector_store(request: Request):
     """Get vector store from app state."""
-    if not hasattr(request.app.state, "vector_store"):
+    store = getattr(request.app.state, "vector_store", None)
+    if store is None:
         raise HTTPException(
             status_code=503,
             detail="Vector store not initialized"
         )
-    return request.app.state.vector_store
+    return store
 
 
 # ========== Route Handlers ==========
@@ -468,7 +469,6 @@ async def ingest_documents(
 async def get_stats(
     request: Request,
     db: AsyncSession = Depends(get_session),
-    vector_store = Depends(get_vector_store)
 ):
     from sqlalchemy import func, select
     from src.triage.infrastructure.models import ClassificationModel
@@ -478,8 +478,13 @@ async def get_stats(
     result = await db.execute(stmt)
     classification_count = result.scalar()
 
-    # Get document count
-    doc_count = await vector_store.get_document_count()
+    doc_count = 0
+    vector_store = getattr(request.app.state, "vector_store", None)
+    if vector_store is not None:
+        try:
+            doc_count = await vector_store.get_document_count()
+        except Exception:
+            doc_count = 0
 
     # Get product distribution
     stmt = select(

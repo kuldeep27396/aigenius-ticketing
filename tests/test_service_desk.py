@@ -59,6 +59,7 @@ async def test_database_incident_assigns_amit_and_explains(client):
         "visibility": "public",
     })
     assert reply.status_code == 200
+    assert any(comment["body"] == "I am investigating the latency now." for comment in reply.json()["comments"])
 
     note = await client.post(f"/api/tickets/{ticket['id']}/comments", headers=auth(amit), json={
         "body": "Checking slow query log.",

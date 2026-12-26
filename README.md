@@ -8,10 +8,15 @@ The original SLA monitoring and AI triage APIs remain available. The service des
 
 ```bash
 uv sync
+cp .env.example .env
 uv run uvicorn src.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open http://localhost:8000/app
+Open http://localhost:8000/app. The React UI lives in `apps/web`; FastAPI serves the built files from `apps/web/dist` and falls back to `web/` if you have not run `npm run build`.
+
+```bash
+cd apps/web && npm install && npm run build
+```
 
 Demo organization: `acme`. Password for every demo account: `demo123`.
 
@@ -22,9 +27,20 @@ Demo organization: `acme`. Password for every demo account: `demo123`.
 | Manager | manager@acme.test |
 | Admin | admin@acme.test |
 
-SQLite is the default database (`data/aigenius.db`). Set `DATABASE_URL` to use PostgreSQL.
+SQLite is the default local database (`data/aigenius.db`). On Vercel set `DATABASE_URL` to a Neon pooled connection string (`postgresql://...@...neon.tech/neondb?sslmode=require`). Keyword triage and assignment work without an AI key. Set `OPENROUTER_API_KEY` to use free OpenRouter models (`LLM_MODEL=openrouter/free`). Groq, OpenAI, and Z.AI remain optional fallbacks.
 
-The platform runs without an AI subscription. Keyword triage and deterministic assignment work offline. Configure `GROQ_API_KEY`, `OPENAI_API_KEY`, or `ZAI_API_KEY` to let a model refine classification.
+### Security
+
+Production and staging refuse the default JWT secret, require a 32+ character `JWT_SECRET`, disable demo seeding, and strip development ingest/cron tokens. Login is rate-limited. Email intake needs `X-Ingest-Token`. Sweep jobs need `X-Cron-Secret` or `Authorization: Bearer $CRON_SECRET` (Vercel Cron). SLA and triage APIs require an API key or a signed-in session when `ENVIRONMENT` is not development. Attachments are type-allowlisted and stored under the upload directory.
+
+### Prove the API
+
+```bash
+uv run pytest
+BASE_URL=http://127.0.0.1:8000 ./scripts/curl_all.sh
+```
+
+Copy `.env.example` for Vercel: `JWT_SECRET`, `DATABASE_URL` (Neon), `OPENROUTER_API_KEY`, `EMAIL_INGEST_TOKEN`, `CRON_SECRET`, and `CORS_ORIGINS`.
 
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-green)](https://fastapi.tiangolo.com)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue)](https://python.org)

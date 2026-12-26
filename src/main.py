@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,6 +50,7 @@ from src.sla.services import SLAEvaluator
 from src.sla.interfaces import sla_router
 from src.triage.interfaces import triage_router
 from src.desk.router import router as desk_router
+from src.shared.api.security import require_service_auth
 
 # Logging
 from src.shared.infrastructure.logging import setup_logging, get_logger
@@ -158,10 +159,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     # Initialize LLM client
     logger.info("Initializing LLM client")
     try:
-        from src.infrastructure.llm import GroqLLMClient, OpenAILLMClient, ZAIILLMClient
+        from src.infrastructure.llm import (
+            GroqLLMClient, OpenAILLMClient, OpenRouterLLMClient, ZAIILLMClient,
+        )
 
-        # Try Groq first (fastest, free), then OpenAI, then Z.AI
-        if settings.groq_api_key:
+        if settings.openrouter_api_key:
+            llm_client = OpenRouterLLMClient(settings.openrouter_api_key)
+            logger.info(f"Using OpenRouter with model: {settings.llm_model}")
+        elif settings.groq_api_key:
             llm_client = GroqLLMClient(settings.groq_api_key)
             logger.info(f"Using Groq with model: {settings.llm_model}")
         elif settings.openai_api_key:
@@ -172,7 +177,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
             logger.info(f"Using Z.AI with model: {settings.llm_model}")
         else:
             llm_client = None
-            logger.warning("No LLM API key configured")
+            logger.warning("No LLM API key configured; keyword triage will be used")
     except Exception as e:
         logger.warning(f"LLM client initialization failed: {e}")
         llm_client = None
@@ -200,9 +205,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     if settings.mock_llm:
         logger.info("Using MOCK LLM mode - no API calls will be made")
         classification_service = ClassificationService(MockLLMClient())
-    elif llm_client or settings.zai_api_key:
-        llm_adapter = LLMClientAdapter(settings.zai_api_key)
-        classification_service = ClassificationService(llm_adapter)
+    elif llm_client:
+        classification_service = ClassificationService(LLMClientAdapter(client=llm_client))
     else:
         classification_service = None
         logger.warning("Classification service not available - no LLM client")
@@ -250,6 +254,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 # Create FastAPI application
 app = FastAPI(
     title="AIGenius Ticketing API",
+    docs_url="/docs" if settings.environment == "development" else None,
+    redoc_url="/redoc" if settings.environment == "development" else None,
+    openapi_url="/openapi.json" if settings.environment == "development" else None,
     description="""
     ## AI-Powered Customer Support Ticketing System
 
@@ -331,8 +338,6 @@ app = FastAPI(
     ---
     """,
     version=settings.app_version,
-    docs_url="/docs",
-    redoc_url="/redoc",
     lifespan=lifespan
 )
 
@@ -359,13 +364,41 @@ app.add_middleware(LoggingMiddleware)
 app.add_exception_handler(Exception, global_exception_handler)
 
 # === Include Module Routers ===
-app.include_router(sla_router)
-app.include_router(triage_router)
+app.include_router(
+    sla_router,
+    dependencies=[Depends(require_service_auth)],
+    generate_unique_id_function=lambda route: f"sla-{route.name}",
+)
+app.include_router(
+    sla_router,
+    prefix="/api",
+    dependencies=[Depends(require_service_auth)],
+    generate_unique_id_function=lambda route: f"api-sla-{route.name}",
+)
+app.include_router(
+    triage_router,
+    dependencies=[Depends(require_service_auth)],
+    generate_unique_id_function=lambda route: f"triage-{route.name}",
+)
+app.include_router(
+    triage_router,
+    prefix="/api",
+    dependencies=[Depends(require_service_auth)],
+    generate_unique_id_function=lambda route: f"api-triage-{route.name}",
+)
 app.include_router(desk_router)
 
-WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-if WEB_DIR.exists():
-    app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DIST_DIR = REPO_ROOT / "apps" / "web" / "dist"
+LEGACY_WEB = REPO_ROOT / "web"
+if (DIST_DIR / "index.html").exists():
+    WEB_DIR = DIST_DIR
+    ASSETS_DIR = DIST_DIR / "assets" if (DIST_DIR / "assets").is_dir() else DIST_DIR
+else:
+    WEB_DIR = LEGACY_WEB
+    ASSETS_DIR = LEGACY_WEB
+if ASSETS_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 
 
 @app.get("/app", include_in_schema=False)
@@ -378,6 +411,7 @@ async def service_desk_app(path: str = ""):
 
 # === Health Check Endpoint ===
 
+@app.get("/api/health", tags=["Health"], include_in_schema=False)
 @app.get("/health", tags=["Health"], responses={
     200: {
         "description": "Service is healthy",
@@ -418,13 +452,15 @@ async def health_check(request: Request):
         "vector_store": "initializing"
     }
 
-    # Check vector store document count
-    if hasattr(request.app.state, "vector_store"):
+    store = getattr(request.app.state, "vector_store", None)
+    if store is None:
+        checks["vector_store"] = "not_configured"
+    else:
         try:
-            count = await request.app.state.vector_store.get_document_count()
+            count = await store.get_document_count()
             checks["vector_store"] = f"available ({count} documents)"
         except Exception as e:
-            checks["vector_store"] = f"error: {str(e)}"
+            checks["vector_store"] = "error" if settings.environment != "development" else f"error: {str(e)}"
 
     return {
         "status": "healthy",
@@ -483,13 +519,11 @@ async def root():
 
 # === Grafana Metrics Test Endpoint ===
 
-@app.post("/test/metrics", tags=["Testing"])
+@app.post("/test/metrics", tags=["Testing"], include_in_schema=False)
 async def test_grafana_metrics(request: Request):
-    """
-    Test endpoint to send metrics to Grafana.
-
-    Useful for verifying Grafana OTLP integration is working.
-    """
+    """Development-only Grafana probe."""
+    if settings.environment != "development":
+        raise HTTPException(status_code=404, detail="Not found")
     from src.shared.infrastructure.grafana import get_grafana_exporter
 
     exporter = get_grafana_exporter()

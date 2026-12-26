@@ -5,11 +5,14 @@ Configuration Module
 Application settings and configuration management using Pydantic.
 """
 
+import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
+
+INSECURE_JWT_DEFAULT = "dev-only-change-me"
 
 
 class Settings(BaseSettings):
@@ -123,8 +126,8 @@ class Settings(BaseSettings):
 
     # ========== LLM Settings ==========
     llm_model: str = Field(
-        default="glm-4.7",
-        description="GLM model for generation and classification"
+        default="openrouter/free",
+        description="Default LLM. OpenRouter free router is used when OPENROUTER_API_KEY is set."
     )
     embedding_model: str = Field(
         default="embedding-2",
@@ -145,19 +148,40 @@ class Settings(BaseSettings):
 
     # ========== CORS ==========
     cors_origins: List[str] = Field(
-        default=["http://localhost:3000", "http://localhost:8080", "http://localhost:8000"],
+        default=[
+            "http://localhost:3000",
+            "http://localhost:8080",
+            "http://localhost:8000",
+            "http://localhost:5173",
+        ],
         description="Allowed CORS origins"
     )
 
     # ========== Service desk ==========
     jwt_secret: str = Field(
-        default="dev-only-change-me",
-        description="HMAC secret for session tokens"
+        default=INSECURE_JWT_DEFAULT,
+        description="HMAC secret for session tokens. Required in production."
     )
     jwt_expire_minutes: int = Field(default=60 * 12, description="Session lifetime in minutes", ge=5)
     upload_dir: Path = Field(default=Path("data/uploads"), description="Attachment storage directory")
     seed_demo: bool = Field(default=True, description="Seed the Acme demo organization on startup")
     assignment_sweep_seconds: int = Field(default=30, description="Seconds between assignment acceptance sweeps", ge=5)
+    api_key: Optional[str] = Field(default=None, description="Shared key for SLA and triage ingest APIs")
+    email_ingest_token: Optional[str] = Field(
+        default="dev-ingest-token",
+        description="Required X-Ingest-Token for inbound email ticket creation"
+    )
+    cron_secret: Optional[str] = Field(
+        default="dev-cron-secret",
+        description="Required X-Cron-Secret for HTTP sweep endpoints"
+    )
+    login_max_attempts: int = Field(default=5, description="Sign-in attempts per email and IP per minute", ge=1)
+
+    # ========== OpenRouter ==========
+    openrouter_api_key: Optional[str] = Field(
+        default=None,
+        description="OpenRouter API key. Free models are used by default."
+    )
 
     # ========== Rate Limiting ==========
     rate_limit_per_minute: int = Field(
@@ -195,6 +219,39 @@ class Settings(BaseSettings):
         if v not in allowed:
             raise ValueError(f"environment must be one of {allowed}")
         return v
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def split_cors(cls, value):
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @model_validator(mode="after")
+    def enforce_production_secrets(self):
+        origins = list(self.cors_origins)
+        vercel_url = os.getenv("VERCEL_URL")
+        if vercel_url:
+            origin = f"https://{vercel_url.rstrip('/')}"
+            if origin not in origins:
+                origins.append(origin)
+        vercel_env = os.getenv("VERCEL_PROJECT_PRODUCTION_URL")
+        if vercel_env:
+            origin = vercel_env if vercel_env.startswith("http") else f"https://{vercel_env}"
+            if origin not in origins:
+                origins.append(origin)
+        object.__setattr__(self, "cors_origins", origins)
+        if self.environment in {"production", "staging"}:
+            if not self.jwt_secret or self.jwt_secret == INSECURE_JWT_DEFAULT:
+                raise ValueError("JWT_SECRET must be set to a unique value in production")
+            if len(self.jwt_secret) < 32:
+                raise ValueError("JWT_SECRET must be at least 32 characters in production")
+            if self.email_ingest_token in {None, "", "dev-ingest-token"}:
+                object.__setattr__(self, "email_ingest_token", None)
+            if self.cron_secret in {None, "", "dev-cron-secret"}:
+                object.__setattr__(self, "cron_secret", None)
+            object.__setattr__(self, "seed_demo", False)
+        return self
 
 
 @lru_cache()

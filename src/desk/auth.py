@@ -48,3 +48,14 @@ def decode_token(token: str) -> Optional[dict]:
         return jwt.decode(token, settings.jwt_secret, algorithms=[ALGORITHM])
     except jwt.PyJWTError:
         return None
+
+
+DUMMY_PASSWORD_HASH = hash_password("not-a-real-password")
+
+
+def verify_password_or_dummy(password: str, stored: Optional[str]) -> bool:
+    """Always perform a hash comparison so missing accounts take similar time."""
+    if stored:
+        return verify_password(password, stored)
+    verify_password(password, DUMMY_PASSWORD_HASH)
+    return False

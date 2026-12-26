@@ -18,7 +18,7 @@ from src.sla.domain import (
     Ticket, SLAMetrics, SLAAlert,
     SLACalculator, SLAConfig
 )
-from src.config import Priority, CustomerTier, SLAType, SLAState, TicketStatus
+from src.config import Priority, CustomerTier, SLAType, SLAState
 
 
 # ========== Repository Interfaces (Dependency Inversion) ==========
@@ -234,9 +234,9 @@ class SLAEvaluationService:
             List of new alerts created
         """
         # Get all open tickets
+        from src.config import OPEN_TICKET_STATUSES
         open_tickets = await self._ticket_repo.list({
-            "status": [TicketStatus.OPEN, TicketStatus.IN_PROGRESS,
-                      TicketStatus.PENDING_CUSTOMER, TicketStatus.PENDING_VENDOR]
+            "status": list(OPEN_TICKET_STATUSES)
         })
 
         new_alerts = []

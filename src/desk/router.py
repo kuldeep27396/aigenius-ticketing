@@ -10,42 +10,47 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.desk.auth import create_token, decode_token, hash_password, verify_password
+from src.desk.auth import (
+    create_token, decode_token, hash_password, verify_password_or_dummy,
+)
 from src.desk.models import (
     AgentProfile, AgentSkill, AssignmentPolicy, KnowledgeArticle, Notification,
     Organization, RequestType, ServiceDesk, Skill, SlaPolicy, Team, TicketActivity,
     TicketAttachment, TicketComment, TimeOff, User, WorkflowRule,
 )
-from src.desk.seed import DEMO_PASSWORD
 from src.desk.serialize import ticket_out, user_out
 from src.desk.service import (
     assign_ticket, create_ticket, current_workload, draft_reply, is_on_pto,
     notify, record_activity, save_upload, search_knowledge, ticket_visible, utcnow,
 )
 from src.desk.triage import keyword_triage
+from src.config import settings
 from src.infrastructure.database import get_session
+from src.shared.api.security import (
+    enforce_login_rate_limit, require_cron_secret, require_ingest_token,
+)
 from src.sla.infrastructure.models import TicketModel
 
 router = APIRouter(prefix="/api", tags=["Service Desk"])
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
-    organization: str = "acme"
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=200)
+    organization: str = Field(default="acme", min_length=1, max_length=80)
 
 
 class TicketCreateRequest(BaseModel):
     desk_id: str
     request_type_id: str
     subject: str = Field(min_length=3, max_length=300)
-    content: str = Field(min_length=3)
+    content: str = Field(min_length=3, max_length=20000)
     priority: Optional[str] = None
     custom_fields: dict = Field(default_factory=dict)
 
 
 class CommentRequest(BaseModel):
-    body: str = Field(min_length=1)
+    body: str = Field(min_length=1, max_length=10000)
     visibility: str = "public"
 
 
@@ -74,12 +79,12 @@ class UserCreateRequest(BaseModel):
     email: str
     name: str
     role: str
-    password: str = DEMO_PASSWORD
+    password: str = Field(min_length=8, max_length=200)
 
 
 class DeskCreateRequest(BaseModel):
-    name: str
-    slug: str
+    name: str = Field(min_length=1, max_length=120)
+    slug: str = Field(pattern=r"^[a-z0-9-]{1,80}$")
     description: str = ""
     template: str = "custom"
 
@@ -107,6 +112,7 @@ class EmailInboundRequest(BaseModel):
     from_email: str
     subject: str
     body: str
+    organization: str = "acme"
     desk_slug: str = "it"
     request_type: Optional[str] = None
     in_reply_to_ticket: Optional[str] = None
@@ -119,9 +125,14 @@ async def current_user(request: Request, session: AsyncSession = Depends(get_ses
     payload = decode_token(header.removeprefix("Bearer ").strip())
     if not payload:
         raise HTTPException(status_code=401, detail="Session expired")
-    user = await session.get(User, UUID(payload["sub"]))
+    try:
+        user = await session.get(User, UUID(payload["sub"]))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Session expired")
     if not user or not user.active:
         raise HTTPException(status_code=401, detail="Account unavailable")
+    if str(user.organization_id) != str(payload.get("org")):
+        raise HTTPException(status_code=401, detail="Session expired")
     return user
 
 
@@ -130,10 +141,19 @@ def require_roles(user: User, *roles: str) -> None:
         raise HTTPException(status_code=403, detail="You do not have access to this action")
 
 
+def parse_uuid(value: str, detail: str = "Not found") -> UUID:
+    try:
+        return UUID(value)
+    except ValueError:
+        raise HTTPException(status_code=404, detail=detail) from None
+
+
 async def load_ticket(session: AsyncSession, user: User, ticket_id: str) -> TicketModel:
     ticket = None
     try:
         ticket = await session.get(TicketModel, UUID(ticket_id))
+        if ticket and ticket.organization_id != user.organization_id:
+            ticket = None
     except ValueError:
         ticket = None
     if ticket is None:
@@ -163,17 +183,20 @@ async def load_ticket(session: AsyncSession, user: User, ticket_id: str) -> Tick
 
 
 @router.post("/auth/login")
-async def login(payload: LoginRequest, session: AsyncSession = Depends(get_session)):
-    org = (await session.execute(select(Organization).where(Organization.slug == payload.organization))).scalar_one_or_none()
-    if not org:
-        raise HTTPException(status_code=401, detail="Unknown organization")
+async def login(payload: LoginRequest, request: Request, session: AsyncSession = Depends(get_session)):
     email = payload.email.strip().lower()
-    if "@" not in email:
+    enforce_login_rate_limit(request, email)
+    org = (await session.execute(select(Organization).where(Organization.slug == payload.organization.strip().lower()))).scalar_one_or_none()
+    if not org:
+        verify_password_or_dummy(payload.password, None)
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if "@" not in email or len(payload.password) < 1:
+        verify_password_or_dummy(payload.password, None)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     user = (await session.execute(
         select(User).where(User.organization_id == org.id, User.email == email)
     )).scalar_one_or_none()
-    if not user or not verify_password(payload.password, user.password_hash):
+    if not user or not user.active or not verify_password_or_dummy(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
     return {
         "token": create_token(user.id, org.id, user.role, user.email),
@@ -268,6 +291,8 @@ async def create_ticket_endpoint(
 ):
     org = await session.get(Organization, user.organization_id)
     llm = getattr(request.app.state, "llm_client", None)
+    if payload.priority and payload.priority not in {"critical", "high", "medium", "low"}:
+        raise HTTPException(status_code=400, detail="Priority must be critical, high, medium, or low")
     try:
         ticket = await create_ticket(session, org, user, payload.model_dump(), llm_client=llm)
     except ValueError as exc:
@@ -275,9 +300,7 @@ async def create_ticket_endpoint(
     return ticket_out(ticket)
 
 
-@router.get("/tickets/{ticket_id}")
-async def get_ticket(ticket_id: str, user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    ticket = await load_ticket(session, user, ticket_id)
+async def ticket_detail(session: AsyncSession, user: User, ticket: TicketModel) -> dict:
     comments = (await session.execute(
         select(TicketComment).where(TicketComment.ticket_id == ticket.id).order_by(TicketComment.created_at)
     )).scalars().all()
@@ -317,6 +340,12 @@ async def get_ticket(ticket_id: str, user: User = Depends(current_user), session
     })
 
 
+@router.get("/tickets/{ticket_id}")
+async def get_ticket(ticket_id: str, user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    ticket = await load_ticket(session, user, ticket_id)
+    return await ticket_detail(session, user, ticket)
+
+
 @router.post("/tickets/{ticket_id}/comments")
 async def add_comment(
     ticket_id: str,
@@ -345,7 +374,8 @@ async def add_comment(
         await notify(session, user.organization_id, ticket.assignee_id, f"Reply on #{ticket.number}", payload.body[:180], ticket.id)
     elif visibility == "public" and ticket.requester_id:
         await notify(session, user.organization_id, ticket.requester_id, f"Update on #{ticket.number}", payload.body[:180], ticket.id)
-    return {"ok": True}
+    await session.flush()
+    return await ticket_detail(session, user, ticket)
 
 
 @router.post("/tickets/{ticket_id}/accept")
@@ -442,7 +472,16 @@ async def upload_attachment(
     content = await file.read()
     if len(content) > 5_000_000:
         raise HTTPException(status_code=400, detail="Attachments must be 5 MB or smaller")
-    attachment = await save_upload(ticket, file.filename or "upload.bin", content, file.content_type or "", user.id)
+    from src.desk.service import SAFE_UPLOAD_EXTENSIONS, SAFE_UPLOAD_TYPES
+    from pathlib import Path as FilePath
+    content_type = file.content_type or "application/octet-stream"
+    suffix = FilePath(file.filename or "").suffix.lower()
+    if content_type not in SAFE_UPLOAD_TYPES or suffix not in SAFE_UPLOAD_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="That file type is not allowed")
+    try:
+        attachment = await save_upload(ticket, file.filename or "upload.bin", content, content_type, user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.add(attachment)
     await record_activity(session, ticket, user.id, "attachment_added", {"filename": attachment.filename})
     return {"id": str(attachment.id), "filename": attachment.filename}
@@ -450,11 +489,16 @@ async def upload_attachment(
 
 @router.get("/attachments/{attachment_id}")
 async def download_attachment(attachment_id: str, user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    attachment = await session.get(TicketAttachment, UUID(attachment_id))
+    attachment = await session.get(TicketAttachment, parse_uuid(attachment_id, "Attachment not found"))
     if not attachment or attachment.organization_id != user.organization_id:
         raise HTTPException(status_code=404, detail="Attachment not found")
-    ticket = await load_ticket(session, user, str(attachment.ticket_id))
-    return FileResponse(attachment.storage_path, filename=attachment.filename, media_type=attachment.content_type)
+    await load_ticket(session, user, str(attachment.ticket_id))
+    from pathlib import Path
+    stored = Path(attachment.storage_path).resolve()
+    upload_root = Path(settings.upload_dir).resolve()
+    if not str(stored).startswith(str(upload_root)) or not stored.exists():
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return FileResponse(stored, filename=attachment.filename, media_type=attachment.content_type)
 
 
 @router.get("/notifications")
@@ -477,7 +521,7 @@ async def list_notifications(user: User = Depends(current_user), session: AsyncS
 
 @router.post("/notifications/{notification_id}/read")
 async def read_notification(notification_id: str, user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    row = await session.get(Notification, UUID(notification_id))
+    row = await session.get(Notification, parse_uuid(notification_id, "Notification not found"))
     if not row or row.user_id != user.id:
         raise HTTPException(status_code=404, detail="Notification not found")
     row.read = True
@@ -718,7 +762,7 @@ async def create_time_off(payload: TimeOffRequest, user: User = Depends(current_
 @router.get("/time-off/{time_off_id}/handover")
 async def handover(time_off_id: str, user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     require_roles(user, "manager", "admin", "agent")
-    row = await session.get(TimeOff, UUID(time_off_id))
+    row = await session.get(TimeOff, parse_uuid(time_off_id, "Leave not found"))
     if not row or row.organization_id != user.organization_id:
         raise HTTPException(status_code=404, detail="Leave not found")
     tickets = (await session.execute(
@@ -787,6 +831,13 @@ async def create_user(payload: UserCreateRequest, user: User = Depends(current_u
     require_roles(user, "admin")
     if payload.role not in {"admin", "manager", "agent", "requester"}:
         raise HTTPException(status_code=400, detail="Unknown role")
+    if "@" not in payload.email:
+        raise HTTPException(status_code=400, detail="A valid email is required")
+    existing = (await session.execute(
+        select(User).where(User.organization_id == user.organization_id, User.email == payload.email.lower())
+    )).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=400, detail="A user with that email already exists")
     created = User(
         organization_id=user.organization_id,
         email=payload.email.lower(),
@@ -838,6 +889,11 @@ async def admin_teams(user: User = Depends(current_user), session: AsyncSession 
 @router.post("/admin/desks")
 async def create_desk(payload: DeskCreateRequest, user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     require_roles(user, "admin")
+    duplicate = (await session.execute(
+        select(ServiceDesk).where(ServiceDesk.organization_id == user.organization_id, ServiceDesk.slug == payload.slug)
+    )).scalar_one_or_none()
+    if duplicate:
+        raise HTTPException(status_code=400, detail="A desk with that slug already exists")
     desk = ServiceDesk(
         organization_id=user.organization_id,
         name=payload.name,
@@ -908,9 +964,17 @@ async def get_policies(user: User = Depends(current_user), session: AsyncSession
 
 
 @router.post("/integrations/email")
-async def inbound_email(payload: EmailInboundRequest, session: AsyncSession = Depends(get_session)):
+async def inbound_email(
+    payload: EmailInboundRequest,
+    session: AsyncSession = Depends(get_session),
+    _: None = Depends(require_ingest_token),
+):
     """Create or update a ticket from an inbound email. Used by a mail relay."""
-    org = (await session.execute(select(Organization).where(Organization.slug == "acme"))).scalar_one_or_none()
+    if "@" not in payload.from_email:
+        raise HTTPException(status_code=400, detail="A valid from_email is required")
+    org = (await session.execute(
+        select(Organization).where(Organization.slug == payload.organization.strip().lower())
+    )).scalar_one_or_none()
     if not org:
         raise HTTPException(status_code=404, detail="Organization not found")
     if payload.in_reply_to_ticket:
@@ -946,9 +1010,13 @@ async def inbound_email(payload: EmailInboundRequest, session: AsyncSession = De
     desk = (await session.execute(
         select(ServiceDesk).where(ServiceDesk.organization_id == org.id, ServiceDesk.slug == payload.desk_slug)
     )).scalar_one_or_none()
+    if not desk:
+        raise HTTPException(status_code=400, detail="Unknown service desk")
     request_type = (await session.execute(
         select(RequestType).where(RequestType.desk_id == desk.id)
     )).scalars().first()
+    if not request_type:
+        raise HTTPException(status_code=400, detail="No request type is configured for that desk")
     ticket = await create_ticket(session, org, user, {
         "desk_id": str(desk.id),
         "request_type_id": str(request_type.id),
@@ -981,3 +1049,28 @@ def _email_defaults(request_type: RequestType) -> dict:
 async def triage_preview(subject: str, content: str, user: User = Depends(current_user)):
     result = keyword_triage(subject, content)
     return result.__dict__
+
+
+@router.get("/internal/sla-sweep", include_in_schema=False)
+@router.post("/internal/sla-sweep")
+async def sla_sweep(_: None = Depends(require_cron_secret)):
+    from src.infrastructure.database import get_session_context
+    from src.main import sla_config_manager
+    from src.sla.infrastructure.external import SlackClient
+    from src.sla.services import SLAEvaluator
+
+    async with get_session_context() as session:
+        evaluator = SLAEvaluator(sla_config_manager, SlackClient())
+        result = await evaluator.evaluate(session)
+    return result
+
+
+@router.get("/internal/assignment-sweep", include_in_schema=False)
+@router.post("/internal/assignment-sweep")
+async def assignment_sweep_endpoint(_: None = Depends(require_cron_secret)):
+    from src.desk.service import sweep_unaccepted
+    from src.infrastructure.database import get_session_context
+
+    async with get_session_context() as session:
+        moved = await sweep_unaccepted(session)
+    return {"reassigned": moved}

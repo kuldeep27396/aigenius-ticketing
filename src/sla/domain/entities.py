@@ -17,6 +17,7 @@ from src.config import (
     SLAType, SLAState, AlertType,
     Priority, CustomerTier, TicketStatus
 )
+from src.sla.domain.value_objects import aware
 
 
 @dataclass
@@ -48,6 +49,11 @@ class Ticket:
 
     def __post_init__(self):
         """Validate ticket on initialization."""
+        self.created_at = aware(self.created_at)
+        self.updated_at = aware(self.updated_at)
+        self.first_response_at = aware(self.first_response_at)
+        self.resolved_at = aware(self.resolved_at)
+        self.closed_at = aware(self.closed_at)
         if self.updated_at < self.created_at:
             raise ValueError("updated_at cannot be before created_at")
 
@@ -60,13 +66,17 @@ class Ticket:
     @property
     def age_minutes(self) -> int:
         """Get ticket age in minutes."""
-        return int((datetime.now(timezone.utc) - self.created_at).total_seconds() / 60)
+        return int((datetime.now(timezone.utc) - aware(self.created_at)).total_seconds() / 60)
 
     @property
     def is_open(self) -> bool:
         """Check if ticket is still open."""
-        return self.status in (TicketStatus.OPEN, TicketStatus.IN_PROGRESS,
-                              TicketStatus.PENDING_CUSTOMER, TicketStatus.PENDING_VENDOR)
+        return self.status in (
+            TicketStatus.OPEN, TicketStatus.CREATED, TicketStatus.TRIAGED,
+            TicketStatus.ASSIGNED, TicketStatus.ACCEPTED, TicketStatus.IN_PROGRESS,
+            TicketStatus.PENDING_CUSTOMER, TicketStatus.PENDING_APPROVAL,
+            TicketStatus.PENDING_VENDOR, TicketStatus.REOPENED,
+        )
 
     @property
     def is_resolved(self) -> bool:
