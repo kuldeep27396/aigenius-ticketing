@@ -243,15 +243,15 @@ class Settings(BaseSettings):
         object.__setattr__(self, "cors_origins", origins)
         if self.environment in {"production", "staging"}:
             if not self.jwt_secret or self.jwt_secret == INSECURE_JWT_DEFAULT:
-                raise ValueError("JWT_SECRET must be set to a unique value in production")
+                raise ValueError(f"JWT_SECRET must be set to a unique value in {self.environment}")
             if len(self.jwt_secret) < 32:
-                raise ValueError("JWT_SECRET must be at least 32 characters in production")
+                raise ValueError(f"JWT_SECRET must be at least 32 characters in {self.environment}")
             if self.email_ingest_token in {None, "", "dev-ingest-token"}:
                 object.__setattr__(self, "email_ingest_token", None)
             if self.cron_secret in {None, "", "dev-cron-secret"}:
                 object.__setattr__(self, "cron_secret", None)
-            seed_flag = os.getenv("SEED_DEMO", "").strip().lower() in {"1", "true", "yes"}
-            object.__setattr__(self, "seed_demo", seed_flag)
+            if os.getenv("SEED_DEMO") is None:
+                object.__setattr__(self, "seed_demo", False)
         if os.getenv("VERCEL"):
             object.__setattr__(self, "upload_dir", Path("/tmp/uploads"))
         return self

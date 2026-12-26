@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, getToken, logout, setToken } from "./api.js";
+import { api, logout } from "./api.js";
 
 const DEMO_ACCOUNTS = [
   ["Requester", "employee@acme.test"],
@@ -61,6 +61,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
 
   async function boot() {
+    localStorage.removeItem("aigenius_token");
     try {
       const me = await api("/api/auth/me");
       setUser(me.user);
@@ -69,7 +70,7 @@ export default function App() {
       setDesks(await api("/api/desks"));
       setView((current) => (current === "home" ? defaultView(me.user.role) : current));
     } catch {
-      setToken(null);
+      localStorage.removeItem("aigenius_token");
       setUser(null);
     } finally {
       setReady(true);
@@ -85,7 +86,6 @@ export default function App() {
       method: "POST",
       body: JSON.stringify({ email, password, organization: "acme" }),
     });
-    if (result.token) setToken(result.token);
     setView(defaultView(result.user.role));
     await boot();
   }
@@ -383,11 +383,7 @@ function TicketDetail({ id, user, onOpen, onError }) {
   }
 
   async function download(file) {
-    const headers = {};
-    const token = getToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
     const response = await fetch(`/api/attachments/${file.id}`, {
-      headers,
       credentials: "include",
     });
     const blob = await response.blob();

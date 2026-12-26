@@ -310,9 +310,9 @@ class OpenRouterLLMClient(ILLMClient):
         import hashlib
         import random
         seed = int(hashlib.sha256(text.encode()).hexdigest()[:8], 16)
-        random.seed(seed)
+        rng = random.Random(seed)
         return EmbeddingResult(
-            embedding=[random.uniform(-1, 1) for _ in range(dimension)],
+            embedding=[rng.uniform(-1, 1) for _ in range(dimension)],
             model="openrouter-hash-embedding",
         )
 

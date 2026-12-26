@@ -107,13 +107,10 @@ class MilvusVectorStore(IVectorStore):
 
     async def initialize(self) -> None:
         """Initialize Zilliz Cloud client and collection."""
-        if MilvusClient is None:
-            raise VectorStoreException("pymilvus is not installed")
         if self._initialized:
             return
-
-        if not self._api_key:
-            raise VectorStoreException("ZILLIZ_API_KEY not configured")
+        if MilvusClient is None or not self._api_key:
+            return
 
         try:
             self._client = MilvusClient(

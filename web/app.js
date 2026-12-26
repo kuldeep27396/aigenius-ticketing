@@ -1,5 +1,4 @@
 const state = {
-  token: localStorage.getItem("aigenius_token"),
   user: null,
   org: null,
   agent: null,
@@ -22,7 +21,6 @@ const demoAccounts = [
 
 async function api(path, options = {}) {
   const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
   if (options.body instanceof FormData) delete headers["Content-Type"];
   const response = await fetch(path, { ...options, headers, credentials: "include" });
   const text = await response.text();
@@ -71,7 +69,6 @@ async function boot() {
     state.desks = await api("/api/desks");
     state.notifications = await api("/api/notifications");
   } catch (err) {
-    state.token = null;
     state.user = null;
     localStorage.removeItem("aigenius_token");
   }
@@ -104,7 +101,6 @@ function render() {
       /* ignore expired sessions */
     }
     localStorage.removeItem("aigenius_token");
-    state.token = null;
     state.user = null;
     state.view = "home";
     state.ticketId = null;
@@ -169,8 +165,7 @@ function bindLogin() {
         method: "POST",
         body: JSON.stringify({ email: data.get("email"), password: data.get("password"), organization: "acme" }),
       });
-      state.token = result.token;
-      localStorage.setItem("aigenius_token", result.token);
+      localStorage.removeItem("aigenius_token");
       await boot();
     } catch (err) {
       document.getElementById("login-error").textContent = err.message;
@@ -407,9 +402,7 @@ async function renderTicket(main) {
   };
   main.querySelectorAll("[data-download]").forEach((button) => {
     button.onclick = async () => {
-      const headers = {};
-      if (state.token) headers.Authorization = `Bearer ${state.token}`;
-      const response = await fetch(`/api/attachments/${button.dataset.download}`, { headers, credentials: "include" });
+      const response = await fetch(`/api/attachments/${button.dataset.download}`, { credentials: "include" });
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");

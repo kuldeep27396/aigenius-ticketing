@@ -222,7 +222,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     try:
         vector_store = MilvusVectorStore()
         await vector_store.initialize()
-        app.state.vector_store = vector_store
+        app.state.vector_store = vector_store if vector_store._initialized else None
     except Exception as e:
         logger.warning(f"Vector store not available: {e}")
         app.state.vector_store = None
