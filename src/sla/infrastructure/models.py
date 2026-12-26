@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID, uuid4
 
-from sqlalchemy import String, DateTime, Boolean, Integer, Float, Text, Uuid
+from sqlalchemy import String, DateTime, Boolean, Integer, Float, Text, Uuid, JSON
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.infrastructure.database import Base
@@ -50,6 +50,33 @@ class TicketModel(Base):
     first_response_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Unified service-desk fields. Nullable so legacy SLA ingest still works.
+    organization_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True, index=True)
+    number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    desk_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True, index=True)
+    request_type_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True, index=True)
+    requester_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True, index=True)
+    assignee_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True, index=True)
+    team_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True, index=True)
+    category: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    subcategory: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    custom_fields: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    workload_points: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    assignment_state: Mapped[str] = mapped_column(String(40), nullable=False, default="unassigned")
+    assignment_explanation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    acceptance_deadline: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    response_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolution_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    language: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    duplicate_of_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True)
+    parent_id: Mapped[Optional[UUID]] = mapped_column(Uuid, nullable=True)
+    satisfaction_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    resolution_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ai_recommendation: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    required_skills: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    confidential: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     # Unique constraint on (external_id, updated_at) for idempotent ingest
     __table_args__ = (

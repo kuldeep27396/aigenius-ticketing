@@ -41,6 +41,7 @@ env/
 # Database
 *.db
 *.sqlite3
+data/
 
 # Logs
 *.log
@@ -72,3 +73,7 @@ chroma_data/
 # OS
 .DS_Store
 Thumbs.db
+
+# Frontend
+node_modules/
+apps/web/dist/

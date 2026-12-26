@@ -13,7 +13,10 @@ from typing import List, Optional, Any
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from pymilvus import MilvusClient
+try:
+    from pymilvus import MilvusClient
+except ImportError:  # optional on Vercel; keyword triage still works
+    MilvusClient = None
 
 from src.config import settings
 from src.core import VectorStoreException
@@ -106,9 +109,8 @@ class MilvusVectorStore(IVectorStore):
         """Initialize Zilliz Cloud client and collection."""
         if self._initialized:
             return
-
-        if not self._api_key:
-            raise VectorStoreException("ZILLIZ_API_KEY not configured")
+        if MilvusClient is None or not self._api_key:
+            return
 
         try:
             self._client = MilvusClient(

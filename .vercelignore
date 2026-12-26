@@ -1,0 +1,14 @@
+.venv
+.git
+.pytest_cache
+.cursor
+data
+*.db
+tests
+docs
+theory
+apps/web/node_modules
+apps/web/dist
+node_modules
+__pycache__
+*.pyc

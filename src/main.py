@@ -16,12 +16,17 @@ Clean Architecture Layers:
 """
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Request
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 # Configuration and Core
 from src.config import settings
@@ -45,6 +50,8 @@ from src.sla.services import SLAEvaluator
 # Module Routers
 from src.sla.interfaces import sla_router
 from src.triage.interfaces import triage_router
+from src.desk.router import router as desk_router
+from src.shared.api.security import require_service_auth
 
 # Logging
 from src.shared.infrastructure.logging import setup_logging, get_logger
@@ -57,6 +64,7 @@ sla_config_manager = None
 sla_service = None
 classification_service = None
 sla_scheduler = None
+assignment_scheduler = None
 llm_client = None
 
 
@@ -79,7 +87,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     2. Close Slack client
     3. Close database connections
     """
-    global sla_config_manager, sla_service, classification_service, sla_scheduler, llm_client
+    global sla_config_manager, sla_service, classification_service, sla_scheduler, assignment_scheduler, llm_client
 
     # === STARTUP ===
     setup_logging()
@@ -98,9 +106,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     logger.info("Creating database tables")
     try:
         await create_tables()
+        if settings.seed_demo:
+            from src.desk.seed import seed_if_empty
+            from src.infrastructure.database import get_session_context
+            async with get_session_context() as session:
+                await seed_if_empty(session)
+            logger.info("Service desk seed checked")
     except Exception as e:
         logger.warning(f"Database not available - running in degraded mode: {e}")
-        logger.warning("Please start PostgreSQL to enable full functionality")
+        logger.warning("Please start the database to enable full functionality")
 
     # Initialize SLA configuration manager
     logger.info("Loading SLA configuration")
@@ -115,28 +129,50 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     slack_client = SlackClient()
 
     # Initialize SLA evaluator and scheduler (optional, requires database)
-    try:
-        sla_evaluator = SLAEvaluator(sla_config_manager, slack_client)
-
-        async def sla_evaluation_job():
-            """Background SLA evaluation job."""
-            from src.infrastructure.database import get_session_context
-            async with get_session_context() as session:
-                await sla_evaluator.evaluate(session)
-
-        sla_scheduler = SLAScheduler(interval_seconds=settings.sla_evaluation_interval)
-        await sla_scheduler.start(sla_evaluation_job)
-    except Exception as e:
-        logger.warning(f"SLA scheduler not started: {e}")
+    if os.getenv("VERCEL"):
+        logger.info("Skipping in-process schedulers on Vercel; HTTP cron sweeps are used instead")
         sla_scheduler = None
+        assignment_scheduler = None
+    else:
+        try:
+            sla_evaluator = SLAEvaluator(sla_config_manager, slack_client)
+
+            async def sla_evaluation_job():
+                """Background SLA evaluation job."""
+                from src.infrastructure.database import get_session_context
+                async with get_session_context() as session:
+                    await sla_evaluator.evaluate(session)
+
+            sla_scheduler = SLAScheduler(interval_seconds=settings.sla_evaluation_interval)
+            await sla_scheduler.start(sla_evaluation_job)
+        except Exception as e:
+            logger.warning(f"SLA scheduler not started: {e}")
+            sla_scheduler = None
+
+        try:
+            async def assignment_sweep_job():
+                from src.desk.service import sweep_unaccepted
+                from src.infrastructure.database import get_session_context
+                async with get_session_context() as session:
+                    await sweep_unaccepted(session)
+
+            assignment_scheduler = SLAScheduler(interval_seconds=settings.assignment_sweep_seconds)
+            await assignment_scheduler.start(assignment_sweep_job)
+        except Exception as e:
+            logger.warning(f"Assignment scheduler not started: {e}")
+            assignment_scheduler = None
 
     # Initialize LLM client
     logger.info("Initializing LLM client")
     try:
-        from src.infrastructure.llm import GroqLLMClient, OpenAILLMClient, ZAIILLMClient
+        from src.infrastructure.llm import (
+            GroqLLMClient, OpenAILLMClient, OpenRouterLLMClient, ZAIILLMClient,
+        )
 
-        # Try Groq first (fastest, free), then OpenAI, then Z.AI
-        if settings.groq_api_key:
+        if settings.openrouter_api_key:
+            llm_client = OpenRouterLLMClient(settings.openrouter_api_key)
+            logger.info(f"Using OpenRouter with model: {settings.llm_model}")
+        elif settings.groq_api_key:
             llm_client = GroqLLMClient(settings.groq_api_key)
             logger.info(f"Using Groq with model: {settings.llm_model}")
         elif settings.openai_api_key:
@@ -147,7 +183,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
             logger.info(f"Using Z.AI with model: {settings.llm_model}")
         else:
             llm_client = None
-            logger.warning("No LLM API key configured")
+            logger.warning("No LLM API key configured; keyword triage will be used")
     except Exception as e:
         logger.warning(f"LLM client initialization failed: {e}")
         llm_client = None
@@ -175,9 +211,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     if settings.mock_llm:
         logger.info("Using MOCK LLM mode - no API calls will be made")
         classification_service = ClassificationService(MockLLMClient())
-    elif llm_client or settings.zai_api_key:
-        llm_adapter = LLMClientAdapter(settings.zai_api_key)
-        classification_service = ClassificationService(llm_adapter)
+    elif llm_client:
+        classification_service = ClassificationService(LLMClientAdapter(client=llm_client))
     else:
         classification_service = None
         logger.warning("Classification service not available - no LLM client")
@@ -187,7 +222,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     try:
         vector_store = MilvusVectorStore()
         await vector_store.initialize()
-        app.state.vector_store = vector_store
+        app.state.vector_store = vector_store if vector_store._initialized else None
     except Exception as e:
         logger.warning(f"Vector store not available: {e}")
         app.state.vector_store = None
@@ -206,6 +241,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     # Stop SLA scheduler
     if sla_scheduler:
         await sla_scheduler.stop()
+    if assignment_scheduler:
+        await assignment_scheduler.stop()
 
     # Stop config watcher
     if sla_config_manager:
@@ -223,6 +260,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 # Create FastAPI application
 app = FastAPI(
     title="AIGenius Ticketing API",
+    docs_url="/docs" if settings.environment == "development" else None,
+    redoc_url="/redoc" if settings.environment == "development" else None,
+    openapi_url="/openapi.json" if settings.environment == "development" else None,
     description="""
     ## AI-Powered Customer Support Ticketing System
 
@@ -304,8 +344,6 @@ app = FastAPI(
     ---
     """,
     version=settings.app_version,
-    docs_url="/docs",
-    redoc_url="/redoc",
     lifespan=lifespan
 )
 
@@ -332,11 +370,54 @@ app.add_middleware(LoggingMiddleware)
 app.add_exception_handler(Exception, global_exception_handler)
 
 # === Include Module Routers ===
-app.include_router(sla_router)
-app.include_router(triage_router)
+app.include_router(
+    sla_router,
+    dependencies=[Depends(require_service_auth)],
+    generate_unique_id_function=lambda route: f"sla-{route.name}",
+)
+app.include_router(
+    sla_router,
+    prefix="/api",
+    dependencies=[Depends(require_service_auth)],
+    generate_unique_id_function=lambda route: f"api-sla-{route.name}",
+)
+app.include_router(
+    triage_router,
+    dependencies=[Depends(require_service_auth)],
+    generate_unique_id_function=lambda route: f"triage-{route.name}",
+)
+app.include_router(
+    triage_router,
+    prefix="/api",
+    dependencies=[Depends(require_service_auth)],
+    generate_unique_id_function=lambda route: f"api-triage-{route.name}",
+)
+app.include_router(desk_router)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DIST_DIR = REPO_ROOT / "apps" / "web" / "dist"
+LEGACY_WEB = REPO_ROOT / "web"
+if (DIST_DIR / "index.html").exists():
+    WEB_DIR = DIST_DIR
+    ASSETS_DIR = DIST_DIR / "assets" if (DIST_DIR / "assets").is_dir() else DIST_DIR
+else:
+    WEB_DIR = LEGACY_WEB
+    ASSETS_DIR = LEGACY_WEB
+if ASSETS_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
+
+
+@app.get("/app", include_in_schema=False)
+@app.get("/app/{path:path}", include_in_schema=False)
+async def service_desk_app(path: str = ""):
+    index = WEB_DIR / "index.html"
+    if not index.exists():
+        return {"detail": "Service desk UI is not installed"}
+    return FileResponse(index)
 
 # === Health Check Endpoint ===
 
+@app.get("/api/health", tags=["Health"], include_in_schema=False)
 @app.get("/health", tags=["Health"], responses={
     200: {
         "description": "Service is healthy",
@@ -377,13 +458,15 @@ async def health_check(request: Request):
         "vector_store": "initializing"
     }
 
-    # Check vector store document count
-    if hasattr(request.app.state, "vector_store"):
+    store = getattr(request.app.state, "vector_store", None)
+    if store is None:
+        checks["vector_store"] = "not_configured"
+    else:
         try:
-            count = await request.app.state.vector_store.get_document_count()
+            count = await store.get_document_count()
             checks["vector_store"] = f"available ({count} documents)"
         except Exception as e:
-            checks["vector_store"] = f"error: {str(e)}"
+            checks["vector_store"] = "error" if settings.environment != "development" else f"error: {str(e)}"
 
     return {
         "status": "healthy",
@@ -417,6 +500,7 @@ async def root():
         "architecture": "Clean Architecture / Modular Monolith",
         "docs": "/docs",
         "health": "/health",
+        "app": "/app",
         "modules": {
             "sla": {
                 "prefix": "/sla",
@@ -441,13 +525,11 @@ async def root():
 
 # === Grafana Metrics Test Endpoint ===
 
-@app.post("/test/metrics", tags=["Testing"])
+@app.post("/test/metrics", tags=["Testing"], include_in_schema=False)
 async def test_grafana_metrics(request: Request):
-    """
-    Test endpoint to send metrics to Grafana.
-
-    Useful for verifying Grafana OTLP integration is working.
-    """
+    """Development-only Grafana probe."""
+    if settings.environment != "development":
+        raise HTTPException(status_code=404, detail="Not found")
     from src.shared.infrastructure.grafana import get_grafana_exporter
 
     exporter = get_grafana_exporter()

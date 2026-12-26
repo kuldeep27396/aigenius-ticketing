@@ -9,7 +9,7 @@ They are immutable and can be freely shared.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -18,6 +18,15 @@ from src.config import (
     Priority, CustomerTier, SLAType, SLAState, AlertType,
     VALID_PRIORITIES, VALID_CUSTOMER_TIERS, VALID_SLA_TYPES
 )
+
+
+def aware(value: datetime | None) -> datetime | None:
+    """SQLite returns naive timestamps; compare them in UTC."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
 
 
 class SLACalculator:
@@ -49,7 +58,7 @@ class SLACalculator:
         Returns:
             The SLA deadline
         """
-        return created_at + timedelta(minutes=sla_minutes)
+        return aware(created_at) + timedelta(minutes=sla_minutes)
 
     @staticmethod
     def calculate_status(
@@ -72,6 +81,10 @@ class SLACalculator:
         Returns:
             SLAState: Current SLA state
         """
+        created_at = aware(created_at)
+        deadline = aware(deadline)
+        current_time = aware(current_time)
+        met_at = aware(met_at)
         # If SLA was already met
         if met_at and met_at <= deadline:
             return SLAState.MET
@@ -108,6 +121,10 @@ class SLACalculator:
         Returns:
             Tuple of (remaining_seconds, percentage_remaining, is_breached)
         """
+        created_at = aware(created_at)
+        deadline = aware(deadline)
+        current_time = aware(current_time)
+        met_at = aware(met_at)
         if met_at and met_at <= deadline:
             return 0.0, 0.0, False
 
@@ -273,10 +290,11 @@ class SLADeadline:
     @property
     def is_past(self) -> bool:
         """Check if deadline is in the past."""
-        return datetime.now(self.deadline.tzinfo) > self.deadline
+        deadline = aware(self.deadline)
+        return datetime.now(timezone.utc) > deadline
 
     @property
     def minutes_until_deadline(self) -> float:
         """Get minutes until deadline (negative if past)."""
-        delta = self.deadline - datetime.now(self.deadline.tzinfo)
+        delta = aware(self.deadline) - datetime.now(timezone.utc)
         return delta.total_seconds() / 60

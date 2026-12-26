@@ -4,6 +4,8 @@ Complete curl commands to test all endpoints of the AIGenius Ticketing API using
 
 **Base URL:** `http://localhost:8000`
 
+A machine-runnable inventory of every backend URL is `scripts/curl_all.sh`. Service-desk routes live under `/api`, require a Bearer token after `POST /api/auth/login`, and protect email intake with `X-Ingest-Token`. Cron sweeps accept `X-Cron-Secret` or `Authorization: Bearer $CRON_SECRET`.
+
 ## Table of Contents
 
 - [Setup](#setup)

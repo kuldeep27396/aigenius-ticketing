@@ -15,6 +15,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 from fastapi.responses import JSONResponse
 
+from src.config import settings
 from src.shared.infrastructure.logging import get_logger
 
 logger = get_logger(__name__)
@@ -38,6 +39,20 @@ class CorrelationIDMiddleware(BaseHTTPMiddleware):
         # Add to response header
         response = await call_next(request)
         response.headers["X-Correlation-ID"] = correlation_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
+        if request.url.path.startswith(("/api", "/sla", "/triage")):
+            response.headers["Cache-Control"] = "no-store"
+        if request.url.path.startswith("/app") or request.url.path in {"/", "/index.html"}:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+            )
+        if settings.environment == "production":
+            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         return response
 
 
@@ -142,8 +157,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         }
     )
 
-    # Don't expose internal details in production
-    is_dev = getattr(getattr(request.app.state, "settings", None), "environment", None) == "development"
+    is_dev = settings.environment == "development"
 
     return JSONResponse(
         status_code=500,

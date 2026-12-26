@@ -10,20 +10,16 @@ authors = [
 dependencies = [
     # Web Framework
     "fastapi>=0.109.0",
-    "uvicorn[standard]>=0.27.0",
+    "uvicorn>=0.27.0",
     "pydantic>=2.5.3",
     "pydantic-settings>=2.1.0",
     # Database
     "sqlalchemy>=2.0.25",
     "asyncpg>=0.29.0",
-    "psycopg2-binary>=2.9.9",
     # Background Tasks
     "apscheduler>=3.10.4",
-    # LLM Providers - Groq (OpenAI-compatible), OpenAI, Z.AI
-    "openai>=1.0.0",  # For Groq and OpenAI
-    "zai-sdk>=0.1.0",  # For Z.AI (GLM 4.7) - optional
-    # Vector Store - Milvus (pymilvus works on all platforms)
-    "pymilvus>=2.3.0",
+    # LLM — OpenRouter / Groq / OpenAI. Z.AI and Milvus are optional extras.
+    "openai>=1.0.0",
     # HTTP Client
     "httpx>=0.26.0",
     # Configuration & Utilities
@@ -32,13 +28,15 @@ dependencies = [
     "watchdog>=4.0.0",
     # Metrics
     "prometheus-client>=0.19.0",
-    "opentelemetry-api>=1.22.0",
-    "opentelemetry-sdk>=1.22.0",
-    "opentelemetry-exporter-otlp>=1.22.0",
     # Logging
     "python-json-logger>=2.0.0",
     "sniffio>=1.3.1",
     "greenlet>=3.3.0",
+    # Service desk
+    "aiosqlite>=0.20.0",
+    "PyJWT>=2.8.0",
+    "python-multipart>=0.0.9",
+    "email-validator>=2.1.0",
 ]
 
 [project.optional-dependencies]
@@ -46,6 +44,14 @@ dev = [
     "pytest>=7.4.4",
     "pytest-asyncio>=0.23.3",
     "httpx>=0.26.0",  # For TestClient
+]
+full = [
+    "pymilvus>=2.3.0",
+    "zai-sdk>=0.1.0",
+    "psycopg2-binary>=2.9.9",
+    "opentelemetry-api>=1.22.0",
+    "opentelemetry-sdk>=1.22.0",
+    "opentelemetry-exporter-otlp>=1.22.0",
 ]
 
 [build-system]

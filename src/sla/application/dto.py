@@ -16,7 +16,10 @@ from datetime import datetime
 # ========== Type Aliases for Literals ==========
 PriorityStr = Literal["critical", "high", "medium", "low"]
 CustomerTierStr = Literal["enterprise", "business", "standard", "free"]
-TicketStatusStr = Literal["open", "in_progress", "pending_customer", "pending_vendor", "resolved", "closed"]
+TicketStatusStr = Literal[
+    "open", "created", "triaged", "assigned", "accepted", "in_progress",
+    "pending_customer", "pending_approval", "pending_vendor", "resolved", "closed", "reopened",
+]
 SLATypeStr = Literal["response", "resolution"]
 SLAStateStr = Literal["on_track", "at_risk", "breached", "met"]
 AlertTypeStr = Literal["warning", "breach"]
@@ -200,11 +203,17 @@ class TicketEntityDTO(BaseModel):
         }
         status_map = {
             "open": TicketStatus.OPEN,
+            "created": TicketStatus.CREATED,
+            "triaged": TicketStatus.TRIAGED,
+            "assigned": TicketStatus.ASSIGNED,
+            "accepted": TicketStatus.ACCEPTED,
             "in_progress": TicketStatus.IN_PROGRESS,
             "pending_customer": TicketStatus.PENDING_CUSTOMER,
+            "pending_approval": TicketStatus.PENDING_APPROVAL,
             "pending_vendor": TicketStatus.PENDING_VENDOR,
             "resolved": TicketStatus.RESOLVED,
-            "closed": TicketStatus.CLOSED
+            "closed": TicketStatus.CLOSED,
+            "reopened": TicketStatus.REOPENED,
         }
 
         return Ticket(

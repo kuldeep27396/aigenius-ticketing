@@ -33,10 +33,11 @@ RUN uv sync --frozen --no-dev
 
 # Copy application code
 COPY src/ /app/src/
+COPY web/ /app/web/
 COPY sla_config.yaml /app/
 
 # Create directories for persistence
-RUN mkdir -p /app/logs /app/.uv-cache
+RUN mkdir -p /app/logs /app/.uv-cache /app/data /app/data/uploads
 
 # Create non-root user
 RUN useradd -m -u 1000 appuser && \
